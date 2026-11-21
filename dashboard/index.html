@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Launch Scope — a token launch radar</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="mast">
+  <div class="mast-in">
+    <div>
+      <p class="brand">LAUNCH&#8202;SCOPE</p>
+      <h1>Which pre-token protocol is worth farming next, and what do you do about it?</h1>
+      <p class="lede">A radar over every protocol DefiLlama tracks at $5M or more of TVL. Protocols that record
+      no token, and are not a wrapped, staked or bridged product of one that trades, are ranked by the value
+      their launch would carry if their record stayed as it is — calibrated from the protocols whose tokens
+      already trade, never from a list of names. Each row carries the farm plan its own record implies.</p>
+    </div>
+    <dl class="mast-meta" id="mast-meta"></dl>
+  </div>
+</header>
+<main id="app" aria-busy="true"></main>
+<footer class="foot">
+  <p>Implied value is this radar's own claim, worked out from the snapshot's figures; it is not a prediction
+  that a token will be issued, or when. A protocol is described as recording no token, because a data record
+  is not proof that none exists. Data: the sealed snapshot named in the header, read once and never fetched.</p>
+</footer>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
