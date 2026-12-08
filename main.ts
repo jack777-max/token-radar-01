@@ -1,10 +1,13 @@
-// Launch Scope: a token launch radar (make.fun token-radar-01, Node 22, standard library only).
+// Launch Scope, second edition: a token launch radar (make.fun token-radar-01, Node 22, standard
+// library only).
 //
-// The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), calibrates
-// its value model from the snapshot's traded protocols (lib/model.ts), ranks every pre-token protocol
-// it may rank, and writes the board to /output/board.json. It then writes the dashboard's data file
-// (data.js, read by dashboard/), copies dashboard/ and screenshots/ into /output, and last writes
-// /output/dossier.json with the vendored make.fun library, byte for byte what the scorer rebuilds.
+// The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), fits its
+// two-part value model from the snapshot itself (lib/model.ts: a size curve over the traded
+// protocols, times launch odds from a logistic fit over all of them, the odds graded out-of-fold),
+// ranks every pre-token protocol it may rank, and writes the board to /output/board.json. It then
+// writes the dashboard's data file (data.js, read by dashboard/), copies dashboard/ and
+// screenshots/ into /output, and last writes /output/dossier.json with the vendored make.fun
+// library, byte for byte what the scorer rebuilds.
 //
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
@@ -84,5 +87,7 @@ writeFileSync(join(out, 'dossier.json'), dossier);
 process.stdout.write(
   `launch scope: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ` +
     `${board.length} rows ranked (${data.counts.early} beyond the watchlist), ${data.counts.live} token-live set aside\n` +
+    `launch scope: size curve log mcap = ${data.curve.intercept} + ${data.curve.slope} x log TVL over ${data.curve.live_n} traded protocols; ` +
+    `odds held out over ${data.odds.validation.folds} folds: AUC ${data.odds.validation.auc}, Brier ${data.odds.validation.brier} against a base-rate ${data.odds.validation.base_brier}\n` +
     `launch scope: wrote board.json, data.js, dashboard/ (${pageFiles.length} files), screenshots/ (${shots.length} images) and dossier.json (${dossier.length} bytes)\n`,
 );

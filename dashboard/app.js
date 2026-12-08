@@ -1,14 +1,14 @@
-// Launch Scope's dashboard. It reads window.SCOPE (written beside dashboard/ by main.ts) and renders
-// the ranked pre-token board, the token-live set the model calibrated from, a filterable and sortable
-// table, and an inspector with each protocol's value working and farm plan. No network: every byte it
-// shows is in data.js, and the model below is the same arithmetic lib/model.ts runs, so the page can
-// recompute any row it displays and the two agree.
+// Launch Scope's dashboard, second edition. It reads window.SCOPE (written beside dashboard/ by
+// main.ts) and renders the ranked pre-token board, the token-live set the size curve was fitted
+// on, and a model tab that states both fits and their held-out validation. No network: every byte
+// it shows is in data.js. The two fits are re-run here from the coefficients data.js ships, so the
+// page recomputes any row it displays and the recompute is checked against the board at load.
 (function () {
   'use strict';
 
   var DATA = window.SCOPE;
   if (!DATA) return;
-  var C = DATA.constants;
+  var FIT = DATA.fit;
   var state = { q: '', category: 'all', chain: 'all', wl: false, tab: 'board', sort: 'rank', dir: 1, selected: null };
 
   // ------------------------------------------------------------- formatting
@@ -30,489 +30,271 @@
     if (days >= 60) return Math.round(days / 30.44) + ' mo';
     return days + ' d';
   }
-  function fmtMult(n) { return n.toFixed(3).replace(/0+$/, '').replace(/\.$/, '.0') + 'x'; }
-
-  // ------------------------------------------------------------- the model, recomputed in the page
-  var multByCategory = {};
-  DATA.multiples.forEach(function (m) { multByCategory[m.category] = m; });
-  function multipleFor(row) {
-    if (row.category !== null && row.category !== undefined && multByCategory[row.category]) return multByCategory[row.category];
-    return { category: row.category || '', peers: 0, multiple: DATA.global_multiple };
-  }
-  function momentumOf(change7d) {
-    var g = Math.min(C.growth_cap, Math.max(C.growth_floor, change7d === null || change7d === undefined ? 0 : change7d));
-    return 1 + C.momentum_weight * (g / 100) / (1 + Math.abs(g) / C.momentum_scale);
-  }
-  var LOG_AGE_NORM = Math.log(8);
-  function longevityOf(age) {
-    var t = Math.min(1, Math.max(0, Math.log(1 + Math.max(0, age) / 365) / LOG_AGE_NORM));
-    return C.age_base + C.age_span * t;
-  }
-  function impliedOf(row) {
-    var mult = multipleFor(row).multiple;
-    var age = row.age_days === null || row.age_days === undefined ? DATA.stand_in_age_days : row.age_days;
-    return Math.max(1, Math.round(row.tvl_usd * mult * momentumOf(row.change_7d) * longevityOf(age)));
-  }
-
-  // ------------------------------------------------------------- farm plans, the program's derivation
-  function slugHash(text) {
-    var h = 2166136261;
-    for (var i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
-    return h >>> 0;
-  }
-  function pick(slug, salt, variants) { return variants[slugHash(slug + ':' + salt) % variants.length]; }
-  function chainFees(chain) {
-    var c = chain.toLowerCase();
-    if (c === 'ethereum') return { words: 'about $16 in gas at ordinary fees', usd: 16 };
-    if (c === 'solana') return { words: 'under $0.50 in fees', usd: 1 };
-    if (c.indexOf('bitcoin') >= 0 || c.indexOf('babylon') >= 0 || c === 'core') return { words: 'about $4 in network fees', usd: 4 };
-    if (c.indexOf('binance') >= 0 || c.indexOf('bnb') >= 0) return { words: 'about $0.80 in gas', usd: 1 };
-    if (/(arbitrum|base|optimism|linea|scroll|zksync|mantle|blast|mode|taiko|metis|boba|polygon|avalanche|fantom|gnosis|celo|moonbeam|aurora|fraxtal|sonic)/.test(c)) return { words: 'about $1.50 in gas', usd: 2 };
-    return { words: 'about $3 in gas', usd: 3 };
-  }
-  function capitalFor(tvl) {
-    if (tvl >= 1e9) return 500;
-    if (tvl >= 2.5e8) return 250;
-    if (tvl >= 5e7) return 150;
-    if (tvl >= 1.5e7) return 100;
-    return 60;
-  }
-  function holdWeeksFor(age) {
-    if (age === null || age === undefined) return 6;
-    if (age < 365) return 8;
-    if (age < 1095) return 6;
-    return 4;
-  }
-  function archetypeOf(category) {
-    var c = (category || '').toLowerCase();
-    if (/(lend|cdp|collateral|credit)/.test(c)) return 'lend';
-    if (/(dex|liquidity manager)/.test(c)) return 'dex';
-    if (/(bridge)/.test(c)) return 'bridge';
-    if (/(staking|restak|anchor btc|decentralized btc)/.test(c)) return 'stake';
-    if (/(yield|curator|allocator|leveraged|farm|basis)/.test(c)) return 'vault';
-    if (/(deriv|option|perpetual|interest rate)/.test(c)) return 'deriv';
-    if (/(stable|algo)/.test(c)) return 'stable';
-    if (/(rwa)/.test(c)) return 'rwa';
-    if (/(prediction)/.test(c)) return 'predict';
-    if (/(^| )chain/.test(c)) return 'chain';
-    return 'generic';
-  }
-  var CORE = {
-    lend: {
-      act: function (n, ch, cap) { return 'Supply $' + cap + ' of USDC as collateral in ' + n + ' on ' + ch + '; a supplied balance is the position every lending launch in this category has counted first.'; },
-      deepen: function (n, ch, cap) { return 'Borrow about $' + Math.round(cap / 3) + ' against that collateral and supply it back once, then leave both legs untouched; one loop is depth, five loops is a liquidation story.'; },
-      cadence: 'one fresh supply or repay a week',
-    },
-    dex: {
-      act: function (n, ch, cap) { return 'Add $' + cap + ' of liquidity to ' + n + "'s busiest stable or blue-chip pool on " + ch + ', in range if the pool is concentrated, and leave the position open.'; },
-      deepen: function (n, ch, cap) { return 'Route two ordinary swaps a week through ' + n + ' itself rather than an aggregator, about $' + Math.round(cap / 4) + ' each, so the wallet reads as a trader and not only a pool.'; },
-      cadence: 'two swaps and one liquidity check a week',
-    },
-    bridge: {
-      act: function (n, ch, cap) { return 'Bridge $' + cap + ' of USDC from Ethereum to ' + ch + ' through ' + n + ', then hold the bridged balance in the destination wallet instead of sending it straight back.'; },
-      deepen: function (n, ch, cap) { return 'Use the bridged funds once on the far side, a swap or a deposit of about $' + Math.round(cap / 2) + ', so the trip ends in activity and not in a round trip.'; },
-      cadence: 'one crossing a fortnight, in either direction',
-    },
-    stake: {
-      act: function (n, ch, cap) { return 'Stake $' + cap + ' worth of ' + ch + "'s staking asset through " + n + ' and keep the receipt token in the same wallet; unstaking early erases the record the position builds.'; },
-      deepen: function (n, ch, cap) { return 'Put the receipt token to one conservative use ' + n + ' itself offers, a vault or a collateral slot of about $' + Math.round(cap / 2) + ', and no further.'; },
-      cadence: 'one claim or restake a fortnight',
-    },
-    vault: {
-      act: function (n, ch, cap) { return 'Deposit $' + cap + ' of USDC into a ' + n + ' vault on ' + ch + ' and hold the vault shares; in this category the share balance over time is the record that matters.'; },
-      deepen: function (n, ch, cap) { return 'Add a second, smaller deposit of about $' + Math.round(cap / 3) + ' a month later, so the history shows two separate decisions and not one lucky timestamp.'; },
-      cadence: 'one deposit or share check a fortnight',
-    },
-    deriv: {
-      act: function (n, ch, cap) { return 'Deposit $' + cap + ' of USDC as margin on ' + n + ' and open one small hedged position, a long and a short of about $' + Math.round(cap / 4) + ' each, so the account trades without betting.'; },
-      deepen: function (n, ch, cap) { return 'Close and reopen the hedge once a week at the same size; volume at a steady size is the pattern this category\'s launches have rewarded, not one large trade.'; },
-      cadence: 'one hedge roll a week',
-    },
-    stable: {
-      act: function (n, ch, cap) { return 'Mint or deposit $' + cap + ' of the stable asset ' + n + ' issues on ' + ch + ' and hold it in the farming wallet; holding the asset itself is the position here.'; },
-      deepen: function (n, ch, cap) { return 'Lend about $' + Math.round(cap / 2) + ' of that stable asset in the money market ' + n + ' points to, so the balance works in two places the protocol can see.'; },
-      cadence: 'one mint, lend or redeem action a fortnight',
-    },
-    rwa: {
-      act: function (n, ch, cap) { return 'Mint $' + cap + ' of ' + n + "'s yield-bearing asset on " + ch + ' and hold it past one full yield cycle; this category pays patience, not transactions.'; },
-      deepen: function (n, ch, cap) { return 'Hold through a second cycle and claim the yield from ' + n + "'s own page when it lands, about $" + Math.round(cap / 5) + ' of extra gas across both cycles.'; },
-      cadence: 'one claim or top-up a month',
-    },
-    predict: {
-      act: function (n, ch, cap) { return 'Fund $' + cap + ' on ' + n + ' and take one position in a liquid market you actually have a view on; settled positions are the history that counts.'; },
-      deepen: function (n, ch, cap) { return 'Settle or roll that position when its market closes and take the next one at the same size, about $' + Math.round(cap / 2) + ' a market.'; },
-      cadence: 'one position a week',
-    },
-    chain: {
-      act: function (n, ch, cap) { return 'Bridge $' + cap + ' of USDC onto ' + ch + ' and make it the wallet you actually use there: swaps, one deposit, ordinary transfers, all from the same address.'; },
-      deepen: function (n, ch, cap) { return 'Run one transaction on ' + ch + ' every few days for a month, about $' + Math.round(cap / 10) + ' of fees in all, so the address has a history and not a cameo.'; },
-      cadence: 'two or three ordinary transactions a week',
-    },
-    generic: {
-      act: function (n, ch, cap) { return 'Deposit $' + cap + ' of USDC into ' + n + ' on ' + ch + ' through its own app and keep the position open; use the product the way its own page leads you to.'; },
-      deepen: function (n, ch, cap) { return 'Repeat the core action once at about $' + Math.round(cap / 2) + ' a few weeks later, so the record shows returning use and not a single visit.'; },
-      cadence: 'one qualifying action a week',
-    },
-  };
-  function farmSteps(p) {
-    var slug = p.slug, name = p.name;
-    var chain = p.chains && p.chains.length > 0 ? p.chains[0] : 'its main chain';
-    var fees = chainFees(chain);
-    var cap = capitalFor(p.tvl_usd);
-    var age = p.age_days === undefined ? null : p.age_days;
-    var weeks = holdWeeksFor(age);
-    var core = CORE[archetypeOf(p.category)];
-    var steps = [];
-    steps.push(pick(slug, 'setup', [
-      'Start with a fresh wallet used for nothing else, fund it on ' + chain + ' with $' + cap + ' in USDC plus ' + fees.words + ' of headroom, and keep its seed phrase on paper. Cost: ' + fees.words + ' to fund. Time: about 15 minutes.',
-      'Use one dedicated wallet for ' + name + ': send it $' + cap + ' in USDC and a little of ' + chain + "'s gas token before you touch the app. Cost: " + fees.words + '. Time: about 15 minutes, once.',
-      'Open a clean wallet, write its seed phrase down offline, and load it on ' + chain + ' with the $' + cap + ' this plan works with. Cost: ' + fees.words + ' for the funding transaction. Time: about 10 minutes.',
-    ]));
-    steps.push(core.act(name, chain, cap) + ' Cost: the $' + cap + ' position plus ' + fees.words + '. Time: about 20 minutes to set up.');
-    steps.push(core.deepen(name, chain, cap) + ' Cost: ' + fees.words + ' a time. Time: about 10 minutes.');
-    steps.push(pick(slug, 'cadence', [
-      'Keep a rhythm of ' + core.cadence + ' for ' + weeks + ' weeks; a steady pattern across snapshots is what separates a farmer from a drive-by. Cost: ' + fees.words + ' an action. Time: about 10 minutes a session.',
-      'For ' + weeks + ' weeks, come back for ' + core.cadence + '; write each visit in a log with its date and transaction. Cost: ' + fees.words + ' an action. Time: about 10 minutes a session.',
-    ]));
-    steps.push(pick(slug, 'hold', [
-      'Hold the position for at least ' + weeks + ' weeks before you judge it; ' + name + ' has run ' + (age === null ? 'with no listing day on record' : 'about ' + Math.round(age / 30.4) + ' months') + ' with no token recorded, so its snapshots are the long kind. Cost: the $' + cap + ' stays in the position. Time: ' + weeks + ' weeks.',
-      'Leave the $' + cap + ' in place for ' + weeks + ' weeks at a minimum; withdrawing inside the first snapshot window is the one mistake this plan cannot undo. Cost: nothing but patience. Time: ' + weeks + ' weeks.',
-    ]));
-    if (p.chains && p.chains.length >= 2) {
-      var second = p.chains[1];
-      var fees2 = chainFees(second);
-      steps.push('Repeat the core action once on ' + second + ' at half size, about $' + Math.round(cap / 2) + ': ' + name + ' counts ' + p.chains.length + ' chains, and a wallet on two of them is a stronger record than twice the size on one. Cost: ' + fees2.words + '. Time: about 20 minutes.');
-    } else {
-      steps.push(pick(slug, 'watch', [
-        'Watch ' + name + "'s own announcements and points page monthly, and claim only from a link the protocol itself publishes; never pay a fee to claim anything. Cost: nothing to check. Time: about 5 minutes a month.",
-        'Once a month, open ' + name + "'s own site and check for a points or rewards page; if one appears, register the same wallet there and nowhere else. Cost: nothing. Time: about 5 minutes a month.",
-      ]));
-    }
-    steps.push(pick(slug, 'exit', [
-      'When you wind down, withdraw through ' + name + "'s own app in one transaction and record the wallet, dates and hashes in your farm log, so the whole position can be shown or repeated. Cost: " + fees.words + '. Time: about 15 minutes.',
-      'To exit, unwind in the reverse order you entered, deepest position first, and keep the log of every step; a clean exit keeps the wallet reusable for the next launch. Cost: ' + fees.words + ' a transaction. Time: about 20 minutes.',
-    ]));
-    return steps.map(function (s) { return s.length > 600 ? s.slice(0, 596) + '...' : s; });
-  }
-
-  // ------------------------------------------------------------- dom helpers
-  function el(tag, attrs) {
-    var node = document.createElement(tag);
-    if (attrs) Object.keys(attrs).forEach(function (k) {
-      if (k === 'class') node.className = attrs[k];
-      else if (k === 'text') node.textContent = attrs[k];
-      else if (k.slice(0, 2) === 'on') node.addEventListener(k.slice(2), attrs[k]);
-      else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, attrs[k]);
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
-    for (var i = 2; i < arguments.length; i++) {
-      var child = arguments[i];
-      if (child === null || child === undefined) continue;
-      if (Array.isArray(child)) child.forEach(function (c) { if (c) node.appendChild(c); });
-      else if (typeof child === 'string') node.appendChild(document.createTextNode(child));
-      else node.appendChild(child);
-    }
-    return node;
   }
 
-  // ------------------------------------------------------------- state and hash
-  function readHash() {
-    var params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    if (params.get('q')) state.q = params.get('q');
-    if (params.get('category')) state.category = params.get('category');
-    if (params.get('chain')) state.chain = params.get('chain');
-    if (params.get('tab')) state.tab = params.get('tab');
-    if (params.get('p')) { state.selected = params.get('p'); state.fromHashP = true; }
-    if (params.get('wl')) state.wl = params.get('wl') === '1';
-  }
-  function writeHash() {
-    var params = new URLSearchParams();
-    if (state.q) params.set('q', state.q);
-    if (state.category !== 'all') params.set('category', state.category);
-    if (state.chain !== 'all') params.set('chain', state.chain);
-    if (state.tab !== 'board') params.set('tab', state.tab);
-    if (state.wl) params.set('wl', '1');
-    if (state.selected) params.set('p', state.selected);
-    history.replaceState(null, '', '#' + params.toString());
-  }
+  // ------------------------------------------------------------- the two fits, recomputed here
+  var offsetByCat = {};
+  DATA.curve.offsets.forEach(function (o) { offsetByCat[o.category] = o.offset; });
+  var bookByCat = {};
+  DATA.odds_book.entries.forEach(function (e) { bookByCat[e.category] = e; });
 
-  var boardBySlug = {};
-  DATA.rows.forEach(function (r) { boardBySlug[r.slug] = r; });
-  var liveBySlug = {};
-  DATA.live.forEach(function (r) { liveBySlug[r.slug] = r; });
+  function fittedOf(row) {
+    var offset = offsetByCat[row.category || ''] || 0;
+    var logValue = DATA.curve.intercept + DATA.curve.slope * Math.log(Math.max(1, row.tvl_usd)) + offset;
+    return Math.min(FIT.fitted_cap_usd, Math.max(1, Math.exp(logValue)));
+  }
+  function featuresOf(row) {
+    var age = row.age_days;
+    var ageRead = age === null || age === undefined ? FIT.missing_age_days : age;
+    var logTvl = Math.log10(Math.max(1, row.tvl_usd));
+    var logAge = Math.log10(1 + ageRead);
+    var entry = bookByCat[row.category || ''];
+    var rate = entry ? entry.token_rate : DATA.odds_book.global_rate;
+    var catMedian = entry ? entry.median_log_tvl : logTvl;
+    var change = row.change_7d === null || row.change_7d === undefined ? 0 : Math.min(200, Math.max(-80, row.change_7d));
+    return [
+      logTvl, logAge, age === null || age === undefined ? 1 : 0, change / 100,
+      row.change_7d === null || row.change_7d === undefined ? 1 : 0,
+      Math.log2(1 + row.chains.length), rate, logTvl - catMedian,
+      (logTvl * logAge) / 10, (rate * logTvl) / 10,
+    ];
+  }
+  function oddsOf(row) {
+    var f = featuresOf(row);
+    var beta = DATA.odds.beta;
+    var z = beta[0];
+    for (var j = 0; j < f.length; j++) z += ((f[j] - DATA.odds.mean[j]) / DATA.odds.sd[j]) * beta[j + 1];
+    return 1 / (1 + Math.exp(-Math.min(30, Math.max(-30, z))));
+  }
+  function impliedOf(row) { return Math.max(1, Math.round(fittedOf(row) * oddsOf(row))); }
 
-  function filteredRows() {
-    var rows = state.tab === 'board' ? DATA.rows : DATA.live;
-    var out = rows.filter(function (r) {
-      if (state.category !== 'all' && (r.category || '') !== state.category) return false;
-      if (state.chain !== 'all' && r.chains.indexOf(state.chain) < 0) return false;
+  // The recompute check: every board row, refitted in this page, against the program's own figures.
+  var agree = 0;
+  DATA.rows.forEach(function (row) { if (Math.abs(impliedOf(row) - row.implied_value_usd) <= 1) agree++; });
+
+  // ------------------------------------------------------------- header facts
+  var v = DATA.odds.validation;
+  document.getElementById('mast-meta').innerHTML = [
+    ['Snapshot', DATA.as_of],
+    ['Protocols read', DATA.counts.protocols],
+    ['Board rows', DATA.counts.board],
+    ['Watchlist covered', DATA.counts.watchlist + ' / ' + DATA.counts.watchlist],
+    ['Odds AUC, held out', v.auc.toFixed(3)],
+    ['Odds Brier, held out', v.brier.toFixed(3)],
+  ].map(function (kv) { return '<div><dt>' + esc(kv[0]) + '</dt><dd>' + esc(kv[1]) + '</dd></div>'; }).join('');
+
+  // ------------------------------------------------------------- board
+  var app = document.getElementById('app');
+  var categories = [];
+  var chains = [];
+  DATA.rows.forEach(function (r) {
+    if (r.category && categories.indexOf(r.category) < 0) categories.push(r.category);
+    r.chains.forEach(function (c) { if (chains.indexOf(c) < 0) chains.push(c); });
+  });
+  categories.sort(); chains.sort();
+
+  function visibleRows() {
+    var q = state.q.trim().toLowerCase();
+    return DATA.rows.filter(function (r) {
       if (state.wl && !r.watchlist) return false;
-      if (state.q) {
-        var q = state.q.toLowerCase();
-        if (r.name.toLowerCase().indexOf(q) < 0 && r.slug.indexOf(q) < 0) return false;
-      }
+      if (state.category !== 'all' && r.category !== state.category) return false;
+      if (state.chain !== 'all' && r.chains.indexOf(state.chain) < 0) return false;
+      if (q && r.name.toLowerCase().indexOf(q) < 0 && r.slug.indexOf(q) < 0) return false;
       return true;
     });
-    var key = state.sort;
-    var dir = state.dir;
-    var val = function (r) {
-      if (key === 'tvl') return r.tvl_usd;
-      if (key === 'change') return r.change_7d === null || r.change_7d === undefined ? -1e9 : r.change_7d;
-      if (key === 'age') return r.age_days === null || r.age_days === undefined ? -1 : r.age_days;
-      if (key === 'multiple') return state.tab === 'board' ? r.multiple : r.observed_multiple;
-      if (key === 'value') return state.tab === 'board' ? r.implied_value_usd : r.mcap_usd;
-      return r.rank || 0;
-    };
-    out.sort(function (a, b) { return (val(a) - val(b)) * dir || (a.slug < b.slug ? -1 : 1); });
-    return out;
+  }
+  var SORTS = {
+    rank: function (r) { return r.rank; },
+    tvl: function (r) { return r.tvl_usd; },
+    change: function (r) { return r.change_7d === null ? -Infinity : r.change_7d; },
+    age: function (r) { return r.age_days === null ? -Infinity : r.age_days; },
+    fitted: function (r) { return r.fitted_value_usd; },
+    odds: function (r) { return r.launch_odds; },
+    implied: function (r) { return r.implied_value_usd; },
+  };
+  function sortedRows(rows) {
+    var key = SORTS[state.sort] || SORTS.rank;
+    return rows.slice().sort(function (a, b) { return (key(a) - key(b)) * state.dir || a.rank - b.rank; });
+  }
+  function th(label, key, cls) {
+    var arrow = state.sort === key ? (state.dir === 1 ? ' ▾' : ' ▴') : '';
+    return '<th class="' + (cls || '') + ' sortable" data-sort="' + key + '">' + label + arrow + '</th>';
+  }
+  function boardHtml() {
+    var rows = sortedRows(visibleRows());
+    var body = rows.map(function (r) {
+      return '<tr data-slug="' + esc(r.slug) + '"' + (state.selected === r.slug ? ' class="sel"' : '') + '>' +
+        '<td>' + r.rank + '</td>' +
+        '<td class="name"><span class="pname">' + esc(r.name) + '</span>' + (r.watchlist ? '<span class="wl">WATCHLIST</span>' : '') +
+        '<br><span class="pcat">' + esc(r.category || 'Uncategorised') + ' · ' + esc(r.chains.slice(0, 3).join(', ') || 'no chain named') + '</span></td>' +
+        '<td>' + fmtUsd(r.tvl_usd) + '</td>' +
+        '<td class="' + (r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg') + '">' + fmtPct(r.change_7d) + '</td>' +
+        '<td>' + fmtAge(r.age_days) + '</td>' +
+        '<td class="fit">' + fmtUsd(r.fitted_value_usd) + '</td>' +
+        '<td class="odd">' + Math.round(r.launch_odds * 100) + '%</td>' +
+        '<td class="imp">' + fmtUsd(r.implied_value_usd) + '</td></tr>';
+    }).join('');
+    return '<div class="controls">' +
+      '<input type="search" id="q" placeholder="Search name or slug" value="' + esc(state.q) + '">' +
+      '<select id="cat"><option value="all">All categories</option>' +
+      categories.map(function (c) { return '<option' + (state.category === c ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select>' +
+      '<select id="chain"><option value="all">All chains</option>' +
+      chains.map(function (c) { return '<option' + (state.chain === c ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select>' +
+      '<label><input type="checkbox" id="wl"' + (state.wl ? ' checked' : '') + '> Watchlist only</label>' +
+      '<span class="count">' + rows.length + ' of ' + DATA.rows.length + ' rows</span></div>' +
+      '<table><thead><tr>' + th('Rank', 'rank') + '<th class="name">Protocol</th>' + th('TVL', 'tvl') +
+      th('7d', 'change') + th('Age', 'age') + th('Fitted value', 'fitted') + th('Launch odds', 'odds') +
+      th('Implied value', 'implied') + '</tr></thead><tbody>' + body + '</tbody></table>' +
+      (state.selected ? detailHtml(DATA.rows.filter(function (r) { return r.slug === state.selected; })[0]) : '');
   }
 
-  // ------------------------------------------------------------- rendering
-  var app = document.getElementById('app');
-  var mastMeta = document.getElementById('mast-meta');
-  [['Snapshot', DATA.as_of], ['Watchlist floor', fmtUsd(DATA.floor_usd)], ['Model', 'scope-1, calibrated'], ['Source', 'DefiLlama, sealed']].forEach(function (pair) {
-    mastMeta.appendChild(el('div', null, el('dt', { text: pair[0] }), el('dd', { text: pair[1] })));
-  });
-
-  function statCard(value, label) { return el('div', { class: 'stat' }, el('b', { text: value }), el('span', { text: label })); }
-
-  var refs = {};
-  function build() {
-    app.innerHTML = '';
-    var stats = el('section', { class: 'stats' },
-      statCard(String(DATA.counts.protocols), 'protocols in the snapshot'),
-      statCard(String(DATA.counts.watchlist), 'on the house watchlist'),
-      statCard(String(DATA.counts.board), 'pre-token protocols ranked'),
-      statCard(String(DATA.counts.live), 'already trading, set aside'),
-      statCard(fmtMult(DATA.global_multiple), 'market-wide mcap / TVL'));
-    var toolbar = el('div', { class: 'toolbar' });
-    var tabs = el('div', { class: 'tabs' });
-    [['board', 'Pre-token board'], ['live', 'Already trading']].forEach(function (t) {
-      var b = el('button', { text: t[1], 'aria-pressed': state.tab === t[0] ? 'true' : 'false', onclick: function () { state.tab = t[0]; state.sort = t[0] === 'board' ? 'rank' : 'value'; state.dir = t[0] === 'board' ? 1 : -1; state.selected = null; sync(); } });
-      tabs.appendChild(b);
-    });
-    toolbar.appendChild(tabs);
-    var search = el('input', { type: 'search', value: state.q, placeholder: 'Name or slug', 'aria-label': 'Search protocols' });
-    search.addEventListener('input', function () { state.q = search.value; sync(false); });
-    toolbar.appendChild(el('div', { class: 'field' }, el('label', { text: 'Search' }), search));
-    var catSel = el('select', { 'aria-label': 'Category' });
-    var cats = {};
-    DATA.rows.concat(DATA.live).forEach(function (r) { if (r.category) cats[r.category] = true; });
-    ['all'].concat(Object.keys(cats).sort()).forEach(function (c) {
-      var o = el('option', { value: c, text: c === 'all' ? 'All categories' : c });
-      if (state.category === c) o.setAttribute('selected', '');
-      catSel.appendChild(o);
-    });
-    catSel.addEventListener('change', function () { state.category = catSel.value; sync(false); });
-    toolbar.appendChild(el('div', { class: 'field' }, el('label', { text: 'Category' }), catSel));
-    var chainSel = el('select', { 'aria-label': 'Chain' });
-    var chains = {};
-    DATA.rows.concat(DATA.live).forEach(function (r) { r.chains.forEach(function (c) { chains[c] = true; }); });
-    ['all'].concat(Object.keys(chains).sort()).forEach(function (c) {
-      var o = el('option', { value: c, text: c === 'all' ? 'All chains' : c });
-      if (state.chain === c) o.setAttribute('selected', '');
-      chainSel.appendChild(o);
-    });
-    chainSel.addEventListener('change', function () { state.chain = chainSel.value; sync(false); });
-    toolbar.appendChild(el('div', { class: 'field' }, el('label', { text: 'Chain' }), chainSel));
-    var wlBox = el('input', { type: 'checkbox' });
-    if (state.wl) wlBox.setAttribute('checked', '');
-    wlBox.addEventListener('change', function () { state.wl = wlBox.checked; sync(false); });
-    toolbar.appendChild(el('label', { class: 'check' }, wlBox, 'Watchlist only'));
-    refs.count = el('span', { class: 'count' });
-    toolbar.appendChild(refs.count);
-    var layout = el('div', { class: 'layout' });
-    refs.tablePanel = el('section', { class: 'panel' });
-    refs.inspector = el('aside', { class: 'panel inspector' });
-    layout.appendChild(refs.tablePanel);
-    layout.appendChild(refs.inspector);
-    app.appendChild(stats);
-    app.appendChild(toolbar);
-    app.appendChild(layout);
-    app.appendChild(modelSection());
-    app.removeAttribute('aria-busy');
+  function detailHtml(r) {
+    if (!r) return '';
+    var fitted = fittedOf(r);
+    var odds = oddsOf(r);
+    var entry = bookByCat[r.category || ''];
+    var rate = entry ? entry.token_rate : DATA.odds_book.global_rate;
+    return '<section class="detail"><h2>' + esc(r.name) + (r.watchlist ? '<span class="wl">WATCHLIST</span>' : '') + '</h2>' +
+      '<p class="sub">Rank ' + r.rank + ' of ' + DATA.rows.length + ' · ' + esc(r.category || 'Uncategorised') +
+      ' · records no token · ' + (r.listed_at ? 'tracked since ' + esc(r.listed_at) : 'no listing day on record') + '</p>' +
+      '<div class="facts">' +
+      '<div>TVL<b>' + fmtUsd(r.tvl_usd) + '</b></div>' +
+      '<div>Seven-day change<b>' + fmtPct(r.change_7d) + '</b></div>' +
+      '<div>Token-free age<b>' + fmtAge(r.age_days) + '</b></div>' +
+      '<div>Chains<b>' + r.chains.length + '</b></div>' +
+      '<div>Category token rate<b>' + Math.round(rate * 100) + '%</b></div></div>' +
+      '<div class="working">' +
+      '<div class="cell v"><h3>Fitted value if launched</h3><div class="big">' + fmtUsd(Math.round(fitted)) + '</div>' +
+      '<p class="how">The size curve at this TVL: exp(' + DATA.curve.intercept.toFixed(2) + ' + ' + DATA.curve.slope.toFixed(2) +
+      ' × ln TVL + ' + ((offsetByCat[r.category || ''] || 0) >= 0 ? '+' : '') + (offsetByCat[r.category || ''] || 0).toFixed(2) +
+      ' category offset), fitted on ' + DATA.curve.live_n + ' traded protocols.</p></div>' +
+      '<div class="cell o"><h3>Launch odds</h3><div class="big">' + Math.round(odds * 100) + '%</div>' +
+      '<p class="how">The logistic fit over all ' + DATA.odds.train_n + ' protocols, read on this one\'s size, age, growth,' +
+      ' chain spread and category. Held out, it scores AUC ' + v.auc.toFixed(3) + ' and Brier ' + v.brier.toFixed(3) + '.</p></div>' +
+      '<div class="cell"><h3>Implied value</h3><div class="big">' + fmtUsd(r.implied_value_usd) + '</div>' +
+      '<p class="how">Fitted value × launch odds: an expectation over the market\'s own curve, not a forecast' +
+      ' that a token will be issued.</p></div></div>' +
+      '<h3>Farm plan</h3><ol class="steps">' +
+      r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol></section>';
   }
 
-  function sortHead(label, key) {
-    var arrow = state.sort === key ? (state.dir === 1 ? ' \u25B2' : ' \u25BC') : '';
-    return el('th', null, el('button', {
-      text: label + arrow,
-      onclick: function () {
+  // ------------------------------------------------------------- token-live tab
+  function liveHtml() {
+    var body = DATA.live.map(function (r) {
+      var curveFit = Math.exp(DATA.curve.intercept + DATA.curve.slope * Math.log(Math.max(1, r.tvl_usd)) + (offsetByCat[r.category || ''] || 0));
+      return '<tr><td class="name"><span class="pname">' + esc(r.name) + '</span><br><span class="pcat">' +
+        esc(r.category || 'Uncategorised') + '</span></td>' +
+        '<td>' + fmtUsd(r.tvl_usd) + '</td><td>' + fmtUsd(r.mcap_usd) + '</td>' +
+        '<td>' + r.observed_multiple.toFixed(2) + 'x</td><td class="fit">' + fmtUsd(Math.round(curveFit)) + '</td></tr>';
+    }).join('');
+    return '<p class="note" style="margin-bottom:12px">The calibration set: protocols whose token already trades,' +
+      ' with the market\'s own cap beside the size curve\'s fitted cap at the same TVL. The board ranks none of' +
+      ' these; they are the evidence the fitted half of every board row stands on.</p>' +
+      '<table><thead><tr><th class="name">Protocol</th><th>TVL</th><th>Market cap</th><th>Observed</th>' +
+      '<th>Curve fit</th></tr></thead><tbody>' + body + '</tbody></table>';
+  }
+
+  // ------------------------------------------------------------- model tab
+  function modelHtml() {
+    var offs = DATA.curve.offsets.filter(function (o) { return o.category !== ''; }).slice(0, 14);
+    var offRows = offs.map(function (o) {
+      return '<tr><td class="name">' + esc(o.category) + '</td><td>' + o.peers + '</td><td>' +
+        (o.offset >= 0 ? '+' : '') + o.offset.toFixed(3) + '</td><td>' + Math.exp(o.offset).toFixed(2) + 'x</td></tr>';
+    }).join('');
+    var coefRows = DATA.odds.features.map(function (name, j) {
+      var b = DATA.odds.beta[j + 1];
+      return '<tr><td class="name">' + esc(name) + '</td><td>' + (b >= 0 ? '+' : '') + b.toFixed(3) + '</td></tr>';
+    }).join('');
+    var catRows = DATA.categories.slice(0, 10).map(function (s) {
+      return '<tr><td class="name">' + esc(s.category) + '</td><td>' + s.n + '</td><td>' +
+        Math.round(s.token_rate * 100) + '%</td></tr>';
+    }).join('');
+    return '<div class="model-grid">' +
+      '<section class="card"><h2>The size curve: what a launch would be worth</h2>' +
+      '<p class="formula">log market cap = ' + DATA.curve.intercept.toFixed(3) + ' + ' + DATA.curve.slope.toFixed(3) +
+      ' × log TVL + category offset</p>' +
+      '<p>Fitted by least squares over the ' + DATA.curve.live_n + ' protocols whose token trades with a recorded' +
+      ' cap. The slope under 1 is the market\'s own shape: size is paid for, at a falling rate. R² ' +
+      DATA.curve.r_squared.toFixed(2) + ' with a residual spread of ' + DATA.curve.residual_sd.toFixed(2) +
+      ' in log cap, so a fitted value is a centre, not a promise. Each category offset is its traded peers\'' +
+      ' mean residual, shrunk toward zero by ' + FIT.offset_prior_weight + ' phantom peers at zero.</p>' +
+      '<table><thead><tr><th class="name">Category</th><th>Peers</th><th>Offset</th><th>Effect</th></tr></thead>' +
+      '<tbody>' + offRows + '</tbody></table></section>' +
+      '<section class="card"><h2>The launch odds: how often profiles like this launch</h2>' +
+      '<p class="formula">implied value = fitted value × P(records a token | its record)</p>' +
+      '<div class="score"><div><b>' + v.auc.toFixed(3) + '</b><span>Held-out AUC</span></div>' +
+      '<div><b>' + v.brier.toFixed(3) + '</b><span>Held-out Brier</span></div>' +
+      '<div><b>' + v.base_brier.toFixed(3) + '</b><span>Base-rate Brier</span></div></div>' +
+      '<p>A logistic regression fitted by iteratively reweighted least squares on all ' + DATA.odds.train_n +
+      ' protocols, ' + Math.round(DATA.odds.train_rate * 100) + '% of which record a token. Validation is' +
+      ' out-of-fold: five folds by slug hash, the category statistics and the fit rebuilt on four, the fifth' +
+      ' read blind, so no protocol grades its own homework. This page recomputes every board row from the' +
+      ' shipped coefficients: ' + agree + ' of ' + DATA.rows.length + ' rows agree with the program\'s' +
+      ' board to the dollar.</p>' +
+      '<table><thead><tr><th class="name">Feature</th><th>Coefficient</th></tr></thead><tbody>' + coefRows +
+      '</tbody></table>' +
+      '<table style="margin-top:12px"><thead><tr><th class="name">Largest categories</th><th>Protocols</th>' +
+      '<th>Token rate</th></tr></thead><tbody>' + catRows + '</tbody></table></section></div>';
+  }
+
+  // ------------------------------------------------------------- render and events
+  function render() {
+    var tabs = '<nav class="tabs">' +
+      [['board', 'The board'], ['live', 'Already trading'], ['model', 'The model']].map(function (t) {
+        return '<button data-tab="' + t[0] + '" aria-pressed="' + (state.tab === t[0]) + '">' + t[1] + '</button>';
+      }).join('') + '</nav>';
+    app.innerHTML = tabs + (state.tab === 'board' ? boardHtml() : state.tab === 'live' ? liveHtml() : modelHtml());
+    app.setAttribute('aria-busy', 'false');
+    wire();
+  }
+  function wire() {
+    app.querySelectorAll('[data-tab]').forEach(function (b) {
+      b.addEventListener('click', function () { state.tab = b.getAttribute('data-tab'); render(); });
+    });
+    var q = document.getElementById('q');
+    if (q) q.addEventListener('input', function () {
+      state.q = q.value;
+      var keep = document.getElementById('q');
+      render();
+      var again = document.getElementById('q');
+      if (again && keep) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
+    });
+    var cat = document.getElementById('cat');
+    if (cat) cat.addEventListener('change', function () { state.category = cat.value; render(); });
+    var chain = document.getElementById('chain');
+    if (chain) chain.addEventListener('change', function () { state.chain = chain.value; render(); });
+    var wl = document.getElementById('wl');
+    if (wl) wl.addEventListener('change', function () { state.wl = wl.checked; render(); });
+    app.querySelectorAll('th.sortable').forEach(function (h) {
+      h.addEventListener('click', function () {
+        var key = h.getAttribute('data-sort');
         if (state.sort === key) state.dir = -state.dir;
         else { state.sort = key; state.dir = key === 'rank' ? 1 : -1; }
-        sync(false);
-      },
-    }));
-  }
-
-  function renderTable() {
-    var rows = filteredRows();
-    refs.count.textContent = rows.length + (state.tab === 'board' ? ' ranked' : ' trading');
-    refs.tablePanel.innerHTML = '';
-    if (rows.length === 0) {
-      refs.tablePanel.appendChild(el('div', { class: 'empty' },
-        el('p', { text: 'No protocol matches this filter.' }),
-        el('button', { class: 'button', text: 'Clear the filters', onclick: function () { state.q = ''; state.category = 'all'; state.chain = 'all'; state.wl = false; build(); sync(false); } })));
-      return;
-    }
-    var table = el('table');
-    var head = el('tr');
-    if (state.tab === 'board') {
-      head.appendChild(sortHead('#', 'rank'));
-      head.appendChild(el('th', { text: 'Protocol' }));
-      head.appendChild(sortHead('TVL', 'tvl'));
-      head.appendChild(sortHead('7d', 'change'));
-      head.appendChild(sortHead('Age', 'age'));
-      head.appendChild(sortHead('Mult', 'multiple'));
-      head.appendChild(sortHead('Implied value', 'value'));
-    } else {
-      head.appendChild(el('th', { text: 'Protocol' }));
-      head.appendChild(el('th', { text: 'Category' }));
-      head.appendChild(sortHead('TVL', 'tvl'));
-      head.appendChild(sortHead('Market cap', 'value'));
-      head.appendChild(sortHead('Observed', 'multiple'));
-      head.appendChild(sortHead('7d', 'change'));
-    }
-    table.appendChild(el('thead', null, head));
-    var body = el('tbody');
-    var maxVal = rows.reduce(function (m, r) { return Math.max(m, state.tab === 'board' ? r.implied_value_usd : r.mcap_usd); }, 1);
-    rows.forEach(function (r) {
-      var tr = el('tr', { 'data-selected': state.selected === r.slug ? 'true' : 'false', onclick: function () { state.selected = r.slug; sync(false); } });
-      if (state.tab === 'board') {
-        tr.appendChild(el('td', { class: 'rank', text: String(r.rank) }));
-        var nameCell = el('td', null, el('span', { class: 'pname' },
-          el('span', null, el('b', { text: r.name }), r.watchlist ? el('span', { class: 'wl', text: 'WATCHLIST' }) : null),
-          el('span', { class: 'sub', text: (r.category || 'Uncategorised') + ' · ' + (r.chains[0] || 'no chain') + (r.chains.length > 1 ? ' +' + (r.chains.length - 1) : '') })));
-        tr.appendChild(nameCell);
-        tr.appendChild(el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }));
-        tr.appendChild(el('td', { class: 'num ' + (r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg'), text: fmtPct(r.change_7d) }));
-        tr.appendChild(el('td', { class: 'num', text: fmtAge(r.age_days) }));
-        tr.appendChild(el('td', { class: 'num', text: fmtMult(r.multiple) }));
-        var val = el('td', null,
-          el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) }),
-          el('span', { class: 'bar' }, el('i', { style: 'width:' + Math.max(2, Math.round((r.implied_value_usd / maxVal) * 100)) + '%' })));
-        tr.appendChild(val);
-      } else {
-        tr.appendChild(el('td', null, el('span', { class: 'pname' }, el('b', { text: r.name }), el('span', { class: 'sub', text: r.slug }))));
-        tr.appendChild(el('td', { text: r.category || 'Uncategorised' }));
-        tr.appendChild(el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }));
-        tr.appendChild(el('td', { class: 'num', text: fmtUsd(r.mcap_usd) }));
-        tr.appendChild(el('td', { class: 'num', text: fmtMult(r.observed_multiple) }));
-        tr.appendChild(el('td', { class: 'num ' + (r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg'), text: fmtPct(r.change_7d) }));
-      }
-      body.appendChild(tr);
+        render();
+      });
     });
-    table.appendChild(body);
-    refs.tablePanel.appendChild(el('div', { class: 'table-wrap' }, table));
-  }
-
-  function fact(label, value) { return el('div', { class: 'fact' }, el('span', { text: label }), el('b', { text: value })); }
-  function eqRow(label, value) { return el('div', null, el('span', { text: label }), el('b', { text: value })); }
-
-  function renderInspector() {
-    var box = refs.inspector;
-    box.innerHTML = '';
-    var slug = state.selected;
-    var row = slug ? (state.tab === 'board' ? boardBySlug[slug] : liveBySlug[slug]) : null;
-    if (!row) {
-      var first = filteredRows()[0];
-      if (first) { row = first; slug = first.slug; state.selected = slug; }
-    }
-    if (!row) { box.appendChild(el('div', { class: 'insp-in' }, el('p', { class: 'sub', text: 'Select a protocol to see its detail.' }))); return; }
-    var inner = el('div', { class: 'insp-in' });
-    if (state.tab === 'live' || !row.implied_value_usd) {
-      inner.appendChild(el('p', { class: 'insp-kicker', text: 'ALREADY TRADING' }));
-      inner.appendChild(el('h2', { text: row.name }));
-      inner.appendChild(el('p', { class: 'insp-sub', text: (row.category || 'Uncategorised') + ' · ' + row.slug }));
-      inner.appendChild(el('div', { class: 'chips' }, row.chains.map(function (c) { return el('span', { class: 'chip', text: c }); })));
-      var lf = el('div', { class: 'facts' });
-      lf.appendChild(fact('TVL', fmtUsd(row.tvl_usd)));
-      lf.appendChild(fact('Market cap', fmtUsd(row.mcap_usd)));
-      lf.appendChild(fact('Observed mcap / TVL', fmtMult(row.observed_multiple)));
-      lf.appendChild(fact('TVL change, 7d', fmtPct(row.change_7d)));
-      inner.appendChild(lf);
-      var note = el('div', { class: 'eq' });
-      note.appendChild(el('h3', { text: 'Why it is on this page' }));
-      note.appendChild(el('p', { class: 'sub', text: 'Its token already trades, so it is never ranked: the market has priced it. It stands here because the radar\u2019s multiples are read off protocols like this one — its observed multiple is one of the prints its category\u2019s calibration is built from.' }));
-      inner.appendChild(note);
-      box.appendChild(inner);
-      return;
-    }
-    var mult = multipleFor(row);
-    inner.appendChild(el('p', { class: 'insp-kicker', text: 'RANK ' + row.rank + ' · PRE-TOKEN' + (row.watchlist ? ' · WATCHLIST' : '') }));
-    inner.appendChild(el('h2', { text: row.name }));
-    inner.appendChild(el('p', { class: 'insp-sub', text: (row.category || 'Uncategorised') + ' · ' + row.slug }));
-    inner.appendChild(el('div', { class: 'chips' }, row.chains.map(function (c) { return el('span', { class: 'chip', text: c }); })));
-    var facts = el('div', { class: 'facts' });
-    facts.appendChild(fact('TVL', fmtUsd(row.tvl_usd)));
-    facts.appendChild(fact('TVL change, 7d', fmtPct(row.change_7d)));
-    facts.appendChild(fact('Token-free age', fmtAge(row.age_days)));
-    facts.appendChild(fact('Tracking since', row.listed_at || 'not recorded'));
-    inner.appendChild(facts);
-    var eq = el('div', { class: 'eq' });
-    eq.appendChild(el('h3', { text: 'The value, worked' }));
-    eq.appendChild(eqRow('TVL', fmtUsd(row.tvl_usd)));
-    eq.appendChild(eqRow('x category multiple (' + mult.peers + ' traded peers)', fmtMult(row.multiple)));
-    eq.appendChild(eqRow('x momentum, 7d ' + fmtPct(row.change_7d), row.momentum.toFixed(3) + 'x'));
-    eq.appendChild(eqRow('x longevity, token-free', row.longevity.toFixed(3) + 'x'));
-    var total = eqRow('Implied value', fmtUsd(row.implied_value_usd));
-    total.className = 'total';
-    eq.appendChild(total);
-    inner.appendChild(eq);
-    var plan = el('div', { class: 'plan' });
-    plan.appendChild(el('h3', { text: 'Farm plan' }));
-    var ol = el('ol');
-    farmSteps(row).forEach(function (s) { ol.appendChild(el('li', { text: s })); });
-    plan.appendChild(ol);
-    inner.appendChild(plan);
-    box.appendChild(inner);
-  }
-
-  function modelSection() {
-    var sec = el('section', { class: 'panel model-sec' });
-    sec.appendChild(el('h2', { text: 'How the value is worked out' }));
-    var cols = el('div', { class: 'cols' });
-    var left = el('div');
-    left.appendChild(el('p', { text: 'The starter question — what would this protocol\u2019s token be worth if its record stayed as it is — has no answer in the snapshot, so the model borrows one from the market. Every protocol whose token already trades prints a multiple, its market cap over its TVL. Within a category those prints are winsorised to [0.005, 4], their median is taken, and the median is shrunk toward the market-wide median (' + fmtMult(DATA.global_multiple) + ') by the number of prints, so a category with one wild print cannot mint a valuation and one with fifteen stands on its own.' }));
-    left.appendChild(el('p', { text: 'A pre-token protocol is then priced as its category\u2019s traded peers are priced, adjusted twice. Momentum bends with the seven-day TVL change on a saturating curve, so a vertical week lifts value by at most about 43% instead of multiplying it. Longevity rises with the log of the days run with no token recorded, flattening near seven years: a long token-free record is evidence of a product used for itself. A protocol whose listing day is not recorded is scored at the board\u2019s median age, ' + DATA.stand_in_age_days + ' days. No name is ever read by the model.' }));
-    left.appendChild(el('div', { class: 'formula', text: 'implied = TVL x category multiple x momentum(7d change) x longevity(token-free days)' }));
-    left.appendChild(el('p', { text: 'The board ranks only protocols that record no token and are not a wrapped, staked or bridged product of one that trades — the watchlist\u2019s line, without its $50M floor — and covers all ' + DATA.counts.watchlist + ' watchlist protocols. The ' + DATA.counts.live + ' largest trading protocols stand in the Already trading view with the market\u2019s own figures, never mixed into the ranking.' }));
-    cols.appendChild(left);
-    var right = el('div');
-    right.appendChild(el('p', { text: 'The calibration, category by category. Peers are the traded protocols the median was read from; the multiple shown is the shrunk one the board uses.' }));
-    var mtable = el('table', { class: 'mult-table' });
-    mtable.appendChild(el('thead', null, el('tr', null,
-      el('th', { text: 'Category' }), el('th', { text: 'Peers' }), el('th', { text: 'Raw median' }), el('th', { text: 'Multiple used' }))));
-    var mbody = el('tbody');
-    DATA.multiples.forEach(function (m) {
-      mbody.appendChild(el('tr', null,
-        el('td', { text: m.category }),
-        el('td', { class: 'num', text: String(m.peers) }),
-        el('td', { class: 'num', text: fmtMult(m.raw_median) }),
-        el('td', { class: 'num', text: fmtMult(m.multiple) })));
+    app.querySelectorAll('tbody tr[data-slug]').forEach(function (tr) {
+      tr.addEventListener('click', function () {
+        var slug = tr.getAttribute('data-slug');
+        state.selected = state.selected === slug ? null : slug;
+        render();
+      });
     });
-    mtable.appendChild(mbody);
-    right.appendChild(el('div', { class: 'mult-wrap' }, mtable));
-    cols.appendChild(right);
-    sec.appendChild(cols);
-    return sec;
   }
 
-  function sync(rebuild) {
-    if (rebuild !== false) build();
-    renderTable();
-    renderInspector();
-    writeHash();
-  }
+  // Deep links for the record: #tab=model, #cat=Lending, #p=<slug> opens that protocol's detail.
+  var hash = {};
+  location.hash.replace(/^#/, '').split('&').forEach(function (part) {
+    var kv = part.split('=');
+    if (kv.length === 2) hash[kv[0]] = decodeURIComponent(kv[1]);
+  });
+  if (hash.tab === 'model' || hash.tab === 'live' || hash.tab === 'board') state.tab = hash.tab;
+  if (hash.cat && categories.indexOf(hash.cat) >= 0) state.category = hash.cat;
+  if (hash.p && DATA.rows.some(function (r) { return r.slug === hash.p; })) state.selected = hash.p;
 
-  readHash();
-  if (state.selected && !boardBySlug[state.selected] && !liveBySlug[state.selected]) state.selected = null;
-  build();
-  sync(false);
-  if (state.fromHashP) {
-    var sel = document.querySelector('tr[data-selected="true"]');
-    if (sel) sel.scrollIntoView({ block: 'center' });
-  }
-
-  // The page's own derivations, exposed so a reader (or a test) can check the page against the board.
-  window.ScopeApp = { farmStepsFor: farmSteps, impliedOf: impliedOf, multipleFor: multipleFor };
+  render();
 })();

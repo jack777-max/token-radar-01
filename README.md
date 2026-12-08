@@ -13,34 +13,41 @@ one that trades, ranks them by what their launch would be worth if their record 
 hands the reader a dashboard: the ranked board, a detail view for every protocol, filters and sorts,
 and a concrete farm plan per protocol.
 
-## The model (scope-1)
+## The model (scope-2)
 
-No flat multiple. The model calibrates from the snapshot's own market:
+The first edition priced a pre-token protocol from its category's median market-cap-to-TVL
+multiple. This edition fits both halves of the claim from the snapshot, and grades the fit on data
+it never saw:
 
-- For every protocol whose token already trades, take its market-cap-to-TVL multiple, winsorised to
-  [0.005, 4] so one absurd print cannot bend a category.
-- Per category, take the median of those multiples and shrink it toward the market-wide median
-  (0.169x) by the number of traded peers (prior weight 5), clamped to [0.02, 2.5].
-- A pre-token protocol is then valued as its category's traded peers are valued:
+`implied value = fitted value if launched x launch odds`
 
-  `implied = TVL x category multiple x momentum(7d TVL change) x longevity(token-free days)`
+- **Fitted value** — a size curve: least squares of log market cap on log TVL over the 128
+  protocols whose token trades with a recorded cap (`log cap = 6.965 + 0.522 x log TVL`), plus one
+  offset per category, the mean of that category's residuals shrunk toward zero by its peer count.
+  The slope under 1 is the market's own shape: size is paid for, at a falling rate.
+- **Launch odds** — a logistic regression, fitted by iteratively reweighted least squares over all
+  758 protocols, that learns what separates protocols that record a token from those that do not:
+  size, age, whether the record names a listing day at all, seven-day growth, chain spread, the
+  category's own token rate, and size inside the category. Category statistics are shrunk toward
+  the market rate (32 phantom peers), so a thin category borrows the market's evidence.
+- **Validation, held out** — the snapshot is split into five folds by slug hash; the category book
+  and the fit are rebuilt on four folds and the fifth is read blind. Out-of-fold, the odds score
+  **AUC 0.761** and **Brier 0.198**, against 0.248 for a base-rate guess that calls every protocol
+  55%. The board's own fit uses every protocol; the held-out figures are the honest estimate of
+  its reach, and the dashboard prints them beside the coefficients.
 
-  Momentum is a saturating curve over the seven-day change (a +200% week lifts value ~43%, it does
-  not triple it); longevity rises with the log of token-free days and flattens near seven years. A
-  protocol with no listing day on record is scored at the board's median age (513 days). No protocol
-  name is ever read by the model.
-
-The board covers all 40 watchlist protocols and every other rankable pre-token protocol (198 rows);
-the 40 largest token-live protocols stand apart in the dashboard's "Already trading" view with the
-market's own figures, never mixed into the ranking.
+No protocol's name is ever an input: the same fitted arithmetic scores every row. The board covers
+all 40 watchlist protocols and every other rankable pre-token protocol (198 rows); the 40 largest
+token-live protocols stand apart in the dashboard's "Already trading" view with the market's own
+figures beside the curve's fit, never mixed into the ranking.
 
 ## Farm plans
 
 Each row's plan is generated from the protocol's own record: its category picks the kind of work
 (supply/borrow for lending, liquidity for a DEX, crossings for a bridge, vault shares for a curator,
-and so on), its first chain picks the fee level, its TVL the size of a sensible position, its age how
-long to hold, and its chain count whether a second-chain step earns its place. Every step names its
-cost and its time.
+and so on), its first chain picks the fee level, its TVL the size of a sensible stake, its age how
+long the season runs, and its chain count whether a second-chain step earns its place. Every step
+names its cost and its time.
 
 ## Run it
 
@@ -57,10 +64,12 @@ the same bytes. Open `dashboard/index.html` from the output directory to read th
 ## Layout
 
 - `main.ts` — the program: snapshot in, board and dossier out.
-- `lib/model.ts` — the calibration, the value model, the farm-plan generator and the board check.
+- `lib/model.ts` — the size-curve fit, the launch-odds fit and its out-of-fold validation, the
+  farm-plan generator and the board check.
 - `vendor/makefun-board.ts` — make.fun's dossier library, unchanged.
-- `dashboard/` — the page (index.html, style.css, app.js): dark, offline, no framework; it recomputes
-  every row it displays with the same arithmetic as the program, so page and board agree.
+- `dashboard/` — the page (index.html, style.css, app.js): dark, offline, no framework; it
+  recomputes every row it displays from the coefficients `data.js` ships, and reports how many
+  rows agree with the program's board to the dollar.
 - `screenshots/` — the board, a protocol detail view and a filtered view, captured from the page.
 
 MIT licensed.
